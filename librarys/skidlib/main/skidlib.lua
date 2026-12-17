@@ -3613,6 +3613,289 @@ function Library:CreateWindow(...)
                 return Groupbox;
             end;
 
+            function SubTab:AddMultiSection(Info)
+                Info = Info or {}
+
+                local TabNames = Info.Tabs or Info.Sections or {}
+                if #TabNames == 0 then TabNames = { "Default" } end
+                local Default = Info.Default or 1
+                local Side    = Info.Side or 1
+                local Column  = Side == 1 and LeftSide or RightSide
+
+                local TabFontSize = 14
+                local TabHeight   = 14
+                local TabPadX     = 10        -- internal padding inside each tab (7px each side of text)
+                local TabGap      = 6         -- space between tabs (no line drawn here)
+                local EdgePadX    = 14        -- accent segment width when overflowing
+                local TabTop      = -(TabHeight / 2)  -- -7, straddles Inner y=0 line
+                local LineH       = 1
+                local ContentY    = 12
+                local BottomPad   = 4
+
+                -- Outer / Inner ------------------------------------------------------
+                local Outer = Library:Create('Frame', {
+                    BackgroundColor3 = Library.BackgroundColor,
+                    BorderColor3     = Library.OutlineColor,
+                    BorderMode       = Enum.BorderMode.Inset,
+                    Size             = UDim2.new(1, 0, 0, ContentY + BottomPad),
+                    ZIndex           = 2,
+                    Parent           = Column,
+                })
+                Library:AddToRegistry(Outer, { BackgroundColor3 = 'BackgroundColor', BorderColor3 = 'OutlineColor' })
+
+                local Inner = Library:Create('Frame', {
+                    BackgroundColor3 = Library.BackgroundColor,
+                    BorderColor3     = Color3.new(0, 0, 0),
+                    Size             = UDim2.new(1, -2, 1, -2),
+                    Position         = UDim2.new(0, 1, 0, 1),
+                    ZIndex           = 4,
+                    Parent           = Outer,
+                })
+                Library:AddToRegistry(Inner, { BackgroundColor3 = 'BackgroundColor' })
+
+                -- Accent line — full width, the border and accents come from this ------
+                local AccentLine = Library:Create('Frame', {
+                    BackgroundColor3 = Library.AccentColor,
+                    BorderSizePixel  = 0,
+                    Position         = UDim2.new(0, 0, 0, 0),
+                    Size             = UDim2.new(1, 0, 0, LineH),
+                    ZIndex           = 5,
+                    Parent           = Inner,
+                })
+                Library:AddToRegistry(AccentLine, { BackgroundColor3 = 'AccentColor' })
+
+                -- Single mask (spans scroll-frame region) — hides the line behind tabs.
+                -- Position/size are set by ApplyLayout.
+                local Mask = Library:Create('Frame', {
+                    BackgroundColor3 = Library.BackgroundColor,
+                    BorderSizePixel  = 0,
+                    Position         = UDim2.new(0, EdgePadX, 0, -1),
+                    Size             = UDim2.new(1, -EdgePadX * 2, 0, 3),
+                    ZIndex           = 6,
+                    Parent           = Inner,
+                })
+                Library:AddToRegistry(Mask, { BackgroundColor3 = 'BackgroundColor' })
+
+                -- Viewport (scroll frame) --------------------------------------------
+                -- Clips tabs. Its Position/Size define where the line is masked.
+                local Viewport = Library:Create('Frame', {
+                    BackgroundTransparency = 1,
+                    BorderSizePixel        = 0,
+                    ClipsDescendants       = true,
+                    Position               = UDim2.new(0, EdgePadX, 0, TabTop),
+                    Size                   = UDim2.new(1, -EdgePadX * 2, 0, TabHeight),
+                    ZIndex                 = 7,
+                    Parent                 = Inner,
+                })
+
+                local Canvas = Library:Create('Frame', {
+                    BackgroundTransparency = 1,
+                    BorderSizePixel        = 0,
+                    Position               = UDim2.new(0, 0, 0, 0),
+                    Size                   = UDim2.new(0, 0, 1, 0),
+                    ZIndex                 = 7,
+                    Parent                 = Viewport,
+                })
+
+                local TabLayout = Library:Create('UIListLayout', {
+                    FillDirection     = Enum.FillDirection.Horizontal,
+                    SortOrder         = Enum.SortOrder.LayoutOrder,
+                    VerticalAlignment = Enum.VerticalAlignment.Center,
+                    Padding           = UDim.new(0, TabGap),
+                    Parent            = Canvas,
+                })
+
+                local MultiSection = {
+                    Tabs = {}, TabButtons = {}, TabItems = {}, TabContents = {},
+                    CurrentTabName = nil,
+                    Outer = Outer, Inner = Inner, Viewport = Viewport, Canvas = Canvas,
+                    Side = Side, ContentY = ContentY, BottomPad = BottomPad,
+                    _scrollX = 0,
+                }
+
+                local function SetTabColor(label, active)
+                    local key = active and 'TabActiveColor' or 'TabInactiveColor'
+                    label.TextColor3 = Library[key]
+                    Library:RemoveFromRegistry(label)
+                    Library:AddToRegistry(label, { TextColor3 = key })
+                end
+
+                -- Tabs ----------------------------------------------------------------
+                local order = 0
+                for _, tabName in ipairs(TabNames) do
+                    local tw    = select(1, Library:GetTextBounds(tabName, Library.Font, TabFontSize))
+                    local itemW = math.ceil(tw) + TabPadX
+
+                    local Item = Library:Create('Frame', {
+                        BackgroundTransparency = 1,
+                        Size        = UDim2.fromOffset(itemW, TabHeight),
+                        LayoutOrder = order,
+                        ZIndex      = 7,
+                        Parent      = Canvas,
+                    })
+                    order = order + 1
+
+                    local TabButton = Library:CreateLabel({
+                        Active         = true,
+                        Size           = UDim2.new(1, 0, 1, 0),
+                        Text           = tabName,
+                        TextSize       = TabFontSize,
+                        TextColor3     = Library.TabInactiveColor,
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                        TextYAlignment = Enum.TextYAlignment.Center,
+                        ZIndex         = 8,
+                        Parent         = Item,
+                    })
+                    SetTabColor(TabButton, false)
+
+                    local TabContent = Library:Create('Frame', {
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 4, 0, ContentY),
+                        Size     = UDim2.new(1, -8, 0, 0),
+                        Visible  = false,
+                        ZIndex   = 3,
+                        Parent   = Inner,
+                    })
+
+                    local TabContentLayout = Library:Create('UIListLayout', {
+                        FillDirection = Enum.FillDirection.Vertical,
+                        SortOrder     = Enum.SortOrder.LayoutOrder,
+                        Parent        = TabContent,
+                    })
+
+                    local Groupbox = { Container = TabContent, Side = Side }
+
+                    function Groupbox:Resize()
+                        local h = 0
+                        for _, el in next, self.Container:GetChildren() do
+                            if not el:IsA('UIListLayout') and el.Visible then
+                                h = h + el.Size.Y.Offset
+                            end
+                        end
+                        self.Container.Size = UDim2.new(1, 0, 0, h)
+                        if MultiSection.CurrentTabName == tabName then
+                            MultiSection:Resize()
+                        end
+                    end
+
+                    TabContentLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(function()
+                        Groupbox:Resize()
+                    end)
+
+                    setmetatable(Groupbox, BaseGroupbox)
+
+                    MultiSection.Tabs[tabName]        = Groupbox
+                    MultiSection.TabButtons[tabName]  = TabButton
+                    MultiSection.TabItems[tabName]    = Item
+                    MultiSection.TabContents[tabName] = TabContent
+
+                    TabButton.InputBegan:Connect(function(input)
+                        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                            MultiSection:Select(tabName)
+                        end
+                    end)
+                end
+
+                function MultiSection:Resize()
+                    local contentH = 0
+                    if self.CurrentTabName and self.TabContents[self.CurrentTabName] then
+                        contentH = self.TabContents[self.CurrentTabName].Size.Y.Offset
+                    end
+                    self.Outer.Size = UDim2.new(1, 0, 0, self.ContentY + contentH + 6)
+                end
+
+                -- Layout --------------------------------------------------------------
+                local function GetMetrics()
+                    local innerW = Inner.AbsoluteSize.X
+                    local contentW = TabLayout.AbsoluteContentSize.X
+                    local avail = innerW - EdgePadX * 2
+                    return innerW, contentW, avail
+                end
+
+                local function ApplyLayout()
+                    local innerW, contentW, avail = GetMetrics()
+                    if innerW <= 0 or contentW <= 0 then return end
+
+                    Canvas.Size = UDim2.new(0, contentW, 1, 0)
+
+                    if contentW <= avail then
+                        -- Fits: shrink viewport to content, center → accents on both sides
+                        local vpX = (innerW - contentW) / 2
+                        Viewport.Position = UDim2.new(0, vpX, 0, TabTop)
+                        Viewport.Size     = UDim2.new(0, contentW, 0, TabHeight)
+                        Mask.Position     = UDim2.new(0, vpX, 0, -1)
+                        Mask.Size         = UDim2.new(0, contentW, 0, 3)
+                        Canvas.Position   = UDim2.new(0, 0, 0, 0)
+                        MultiSection._scrollX = 0
+                    else
+                        -- Overflow: full available width, small accents at edges
+                        Viewport.Position = UDim2.new(0, EdgePadX, 0, TabTop)
+                        Viewport.Size     = UDim2.new(1, -EdgePadX * 2, 0, TabHeight)
+                        Mask.Position     = UDim2.new(0, EdgePadX, 0, -1)
+                        Mask.Size         = UDim2.new(1, -EdgePadX * 2, 0, 3)
+                        MultiSection._scrollX = math.clamp(MultiSection._scrollX, 0, contentW - avail)
+                        Canvas.Position   = UDim2.new(0, -MultiSection._scrollX, 0, 0)
+                    end
+                end
+
+                function MultiSection:Select(tabName)
+                    if not self.Tabs[tabName] then return end
+
+                    if self.CurrentTabName then
+                        local old = self.CurrentTabName
+                        if self.TabContents[old] then self.TabContents[old].Visible = false end
+                        if self.TabButtons[old] then SetTabColor(self.TabButtons[old], false) end
+                    end
+
+                    self.TabContents[tabName].Visible = true
+                    SetTabColor(self.TabButtons[tabName], true)
+                    self.CurrentTabName = tabName
+                    self:Resize()
+
+                    -- Auto-scroll into view only when overflowing
+                    local innerW, contentW, avail = GetMetrics()
+                    if contentW > avail then
+                        local item = self.TabItems[tabName]
+                        local itemX = item.AbsolutePosition.X - Canvas.AbsolutePosition.X + self._scrollX
+                        local itemW = item.AbsoluteSize.X
+                        if itemX < self._scrollX then
+                            self._scrollX = math.max(0, itemX)
+                            ApplyLayout()
+                        elseif itemX + itemW > self._scrollX + avail then
+                            self._scrollX = math.min(contentW - avail, itemX + itemW - avail)
+                            ApplyLayout()
+                        end
+                    end
+                end
+
+                TabLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(ApplyLayout)
+                Inner:GetPropertyChangedSignal('AbsoluteSize'):Connect(ApplyLayout)
+
+                -- Wheel: only active while overflowing and pointer is over the strip
+                Library:GiveSignal(InputService.InputChanged:Connect(function(input)
+                    if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+                    local innerW, contentW, avail = GetMetrics()
+                    if contentW <= avail or innerW <= 0 then return end
+
+                    local vp, vs = Viewport.AbsolutePosition, Viewport.AbsoluteSize
+                    if Mouse.X < vp.X or Mouse.X > vp.X + vs.X then return end
+                    if Mouse.Y < vp.Y or Mouse.Y > vp.Y + vs.Y then return end
+
+                    MultiSection._scrollX = math.clamp(
+                        MultiSection._scrollX - (input.Position.Z or 0) * 25,
+                        0, contentW - avail
+                    )
+                    ApplyLayout()
+                end))
+
+                task.defer(ApplyLayout)
+
+                MultiSection:Select(TabNames[Default] or TabNames[1])
+
+                SubTab.Groupboxes[Info.Name or ("MultiSection_" .. tostring(#SubTab.Groupboxes + 1))] = MultiSection
+                return MultiSection
+            end
+            
             function SubTab:AddLeftGroupbox(Name)
                 return SubTab:AddGroupbox({ Side = 1; Name = Name; });
             end;
